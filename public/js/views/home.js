@@ -110,8 +110,8 @@ export function Home({ dir }) {
         ${d.questions.newAnswers > 0 && html`<${Row} icon="reply" color="teal" title="Пришёл ответ на ваш вопрос" badge=${d.questions.newAnswers} href="/questions/sent" />`}
       </${List}>`}
 
-      ${d.polls.length > 0 && html`<${Section} title="Ждут вашего голоса" action="Все" onAction=${() => navigate('/polls')}>
-        <${List}>${d.polls.map((p) => html`<${Row} key=${p.id} icon="vote" color="blue" title=${p.question} sub=${`Проголосовали: ${p.voters}${p.closes_at ? ` · до ${wdDayMonth(p.closes_at)}` : ''}`} href=${`/poll/${p.id}`} />`)}</${List}>
+      ${d.polls.length > 0 && html`<${Section} title="Ждут вашего ответа" action="Все" onAction=${() => navigate('/polls')}>
+        <${List}>${d.polls.map((p) => html`<${Row} key=${p.id} icon="vote" color="blue" title=${p.question} sub=${p.open_text ? 'Анонимный ответ текстом' : `Проголосовали: ${p.voters}${p.closes_at ? ` · до ${wdDayMonth(p.closes_at)}` : ''}`} href=${`/poll/${p.id}`} />`)}</${List}>
       </${Section}>`}
 
       ${d.tasks.length > 0 && html`<${Section} title="Задания" action="Все" onAction=${() => navigate('/tasks')}>

@@ -65,7 +65,8 @@ export function useApi(path) {
     if (!path) return null;
     try {
       const d = await api(path);
-      cache.set(path, d);
+      if (d?.answers) cache.delete(path);
+      else cache.set(path, d);
       if (pathRef.current === path) set({ data: d, error: null, loading: false });
       return d;
     } catch (e) {

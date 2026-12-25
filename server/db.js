@@ -200,6 +200,17 @@ CREATE TABLE IF NOT EXISTS polls (
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT ${NOW}
 );
+CREATE TABLE IF NOT EXISTS poll_answers (
+  poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+  text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS poll_answers_poll ON poll_answers(poll_id);
+CREATE TABLE IF NOT EXISTS poll_respondents (
+  poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL,
+  PRIMARY KEY (poll_id, fingerprint)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS poll_votes (
   poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -310,6 +321,7 @@ export function ensureColumn(table, column, ddl) {
   if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
 }
 
+ensureColumn('polls', 'open_text', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('groups', 'constitution', "TEXT NOT NULL DEFAULT ''");
 
 export const nowIso = () => new Date().toISOString();
