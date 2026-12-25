@@ -202,7 +202,8 @@ export function pollJson(p, userId, { staff = false } = {}) {
 export function votePoll(p, userId, options) {
   if (p.open_text) fail(400, 'Ответьте текстом в приложении');
   const opts = parseJson(p.options, []);
-  const chosen = [...new Set(options.map(Number))].filter((i) => i >= 0 && i < opts.length);
+  if (options.some(i => !Number.isInteger(i) || i < 0 || i >= opts.length)) fail(400, 'Недопустимый вариант ответа');
+  const chosen = [...new Set(options)];
   if (!chosen.length) fail(400, 'Выберите вариант');
   if (!p.multi && chosen.length > 1) fail(400, 'Можно выбрать только один вариант');
   run('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?', p.id, userId);
@@ -220,15 +221,17 @@ r.get('/polls', (req, res) => {
 
 export function createPoll(groupId, userId, body) {
   const question = str(body.question, 300, { required: true, label: 'Вопрос' });
+  const closesAt = isoOrNull(body.closes_at, 'Окончание');
+  if (closesAt && Date.parse(closesAt) <= Date.now()) fail(400, 'Выберите время завершения в будущем');
   if (body.open_text === true) {
     const result = run(`INSERT INTO polls (group_id, question, options, anonymous, open_text, closes_at, created_by)
-      VALUES (?, ?, '[]', 1, 1, ?, ?)`, groupId, question, isoOrNull(body.closes_at, 'Окончание'), userId);
+      VALUES (?, ?, '[]', 1, 1, ?, ?)`, groupId, question, closesAt, userId);
     return get('SELECT * FROM polls WHERE id = ?', result.lastInsertRowid);
   }
   const options = (Array.isArray(body.options) ? body.options : []).map((o) => str(o, 100)).filter(Boolean).slice(0, 10);
   if (options.length < 2) fail(400, 'Нужно минимум два варианта ответа');
   const r2 = run('INSERT INTO polls (group_id, question, options, multi, anonymous, closes_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    groupId, question, JSON.stringify(options), body.multi ? 1 : 0, body.anonymous ? 1 : 0, isoOrNull(body.closes_at, 'Окончание'), userId);
+    groupId, question, JSON.stringify(options), body.multi ? 1 : 0, body.anonymous ? 1 : 0, closesAt, userId);
   return get('SELECT * FROM polls WHERE id = ?', r2.lastInsertRowid);
 }
 
