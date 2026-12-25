@@ -7,6 +7,7 @@ import { SECRET, all } from './db.js';
 const hmac = (s) => crypto.createHmac('sha256', SECRET).update(s).digest('base64url');
 
 export const questionAuthorHash = (groupId, userId) => hmac(`q:${groupId}:${userId}`);
+export const pollFingerprint = (pollId, userId) => hmac(`poll:${pollId}:${userId}`);
 export const feedbackAuthorHash = (eventId, userId) => hmac(`fb:${eventId}:${userId}`);
 
 // Найти автора вопроса среди участников группы — только чтобы отправить ему уведомление об ответе

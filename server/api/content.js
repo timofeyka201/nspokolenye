@@ -1,5 +1,6 @@
+import { pollFingerprint } from '../anon.js';
 import express from 'express';
-import { get, all, run, parseJson } from '../db.js';
+import { get, all, run, tx, parseJson } from '../db.js';
 import { requireStaff } from '../auth.js';
 import { addPoints, removePoints, checkBadges } from '../points.js';
 import { notifyMembers, notifyGroupChat, notifyUser } from '../notify.js';
@@ -170,6 +171,15 @@ r.delete('/posts/:id', requireStaff, (req, res) => {
 
 // ---------- Опросы ----------
 export function pollJson(p, userId, { staff = false } = {}) {
+  if (p.open_text) {
+    const answered = !!userId && !!get('SELECT 1 FROM poll_respondents WHERE poll_id = ? AND fingerprint = ?',
+      p.id, pollFingerprint(p.id, userId));
+    return {
+      id: p.id, question: p.question, open_text: true, anonymous: true, answered,
+      closed: !pollOpen(p), closes_at: p.closes_at, created_at: p.created_at,
+      mine: p.created_by === userId, options: [], counts: [], my: [],
+    };
+  }
   const options = parseJson(p.options, []);
   const votes = all('SELECT user_id, option FROM poll_votes WHERE poll_id = ?', p.id);
   const voters = new Set(votes.map((v) => v.user_id));
@@ -177,7 +187,7 @@ export function pollJson(p, userId, { staff = false } = {}) {
   const my = votes.filter((v) => v.user_id === userId).map((v) => v.option);
   const out = {
     id: p.id, question: p.question, options, multi: !!p.multi, anonymous: !!p.anonymous, closes_at: p.closes_at,
-    closed: !!p.closed || (!!p.closes_at && Date.parse(p.closes_at) < Date.now()), created_at: p.created_at,
+    closed: !!p.closed || (!!p.closes_at && Date.parse(p.closes_at) <= Date.now()), created_at: p.created_at,
     counts, voters: voters.size, my, in_chat: !!p.chat_message_id, mine: !!userId && p.created_by === userId,
   };
   // кто за что голосовал — видно, только если опрос не анонимный
@@ -190,8 +200,10 @@ export function pollJson(p, userId, { staff = false } = {}) {
 }
 
 export function votePoll(p, userId, options) {
+  if (p.open_text) fail(400, 'Ответьте текстом в приложении');
   const opts = parseJson(p.options, []);
-  const chosen = [...new Set(options.map(Number))].filter((i) => i >= 0 && i < opts.length);
+  if (options.some(i => !Number.isInteger(i) || i < 0 || i >= opts.length)) fail(400, 'Недопустимый вариант ответа');
+  const chosen = [...new Set(options)];
   if (!chosen.length) fail(400, 'Выберите вариант');
   if (!p.multi && chosen.length > 1) fail(400, 'Можно выбрать только один вариант');
   run('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?', p.id, userId);
@@ -200,7 +212,7 @@ export function votePoll(p, userId, options) {
   checkBadges(p.group_id, userId);
 }
 
-const pollOpen = (p) => !p.closed && !(p.closes_at && Date.parse(p.closes_at) < Date.now());
+const pollOpen = (p) => !p.closed && !(p.closes_at && Date.parse(p.closes_at) <= Date.now());
 
 r.get('/polls', (req, res) => {
   const polls = all('SELECT * FROM polls WHERE group_id = ? ORDER BY closed, created_at DESC LIMIT 100', req.group.id).map((p) => pollJson(p, req.user.id, { staff: req.isStaff }));
@@ -209,18 +221,25 @@ r.get('/polls', (req, res) => {
 
 export function createPoll(groupId, userId, body) {
   const question = str(body.question, 300, { required: true, label: 'Вопрос' });
+  const closesAt = isoOrNull(body.closes_at, 'Окончание');
+  if (closesAt && Date.parse(closesAt) <= Date.now()) fail(400, 'Выберите время завершения в будущем');
+  if (body.open_text === true) {
+    const result = run(`INSERT INTO polls (group_id, question, options, anonymous, open_text, closes_at, created_by)
+      VALUES (?, ?, '[]', 1, 1, ?, ?)`, groupId, question, closesAt, userId);
+    return get('SELECT * FROM polls WHERE id = ?', result.lastInsertRowid);
+  }
   const options = (Array.isArray(body.options) ? body.options : []).map((o) => str(o, 100)).filter(Boolean).slice(0, 10);
   if (options.length < 2) fail(400, 'Нужно минимум два варианта ответа');
   const r2 = run('INSERT INTO polls (group_id, question, options, multi, anonymous, closes_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    groupId, question, JSON.stringify(options), body.multi ? 1 : 0, body.anonymous ? 1 : 0, isoOrNull(body.closes_at, 'Окончание'), userId);
+    groupId, question, JSON.stringify(options), body.multi ? 1 : 0, body.anonymous ? 1 : 0, closesAt, userId);
   return get('SELECT * FROM polls WHERE id = ?', r2.lastInsertRowid);
 }
 
 // Создать опрос может любой участник (например, выбрать время встречи), закрыть и удалить — автор или команда
 r.post('/polls', async (req, res) => {
   const p = createPoll(req.group.id, req.user.id, req.body);
-  notifyMembers(req.group.id, `🗳 Новый опрос: <b>${esc(p.question)}</b>`, { kind: 'polls', except: req.user.id, buttons: [[{ text: 'Проголосовать', app: `/poll/${p.id}` }]] });
-  if (req.body.toChat) await postPollToChat(p).catch((e) => console.error('Опрос в чат:', e.message));
+  notifyMembers(req.group.id, `🗳 Новый опрос: <b>${esc(p.question)}</b>`, { kind: 'polls', except: req.user.id, buttons: [[{ text: p.open_text ? 'Ответить анонимно' : 'Проголосовать', app: `/poll/${p.id}` }]] });
+  if (!p.open_text && req.body.toChat) await postPollToChat(p).catch((e) => console.error('Опрос в чат:', e.message));
   res.json(pollJson(get('SELECT * FROM polls WHERE id = ?', p.id), req.user.id, { staff: req.isStaff }));
 });
 
@@ -230,7 +249,29 @@ const loadPoll = (req) => {
   return p;
 };
 
-r.get('/polls/:id', (req, res) => res.json(pollJson(loadPoll(req), req.user.id, { staff: req.isStaff })));
+r.get('/polls/:id', (req, res) => {
+  const p = loadPoll(req);
+  const out = pollJson(p, req.user.id, { staff: req.isStaff });
+  if (p.open_text && req.member?.status === 'active' && ['nastavnik', 'curator'].includes(req.member.role)) {
+    res.set('Cache-Control', 'no-store');
+    out.answers = all('SELECT text FROM poll_answers WHERE poll_id = ? ORDER BY RANDOM()', p.id).map(a => a.text);
+  }
+  res.json(out);
+});
+
+r.post('/polls/:id/answer', (req, res) => {
+  const p = loadPoll(req);
+  if (!p.open_text || !pollOpen(p)) fail(400, 'Приём ответов недоступен');
+  const text = req.body?.text;
+  if (typeof text !== 'string' || !text.trim() || text.length > 2000) fail(400, 'Введите ответ до 2 000 символов');
+  tx(() => {
+    const mark = run('INSERT OR IGNORE INTO poll_respondents (poll_id, fingerprint) VALUES (?, ?)',
+      p.id, pollFingerprint(p.id, req.user.id));
+    if (!mark.changes) fail(409, 'Вы уже ответили');
+    run('INSERT INTO poll_answers (poll_id, text) VALUES (?, ?)', p.id, text.trim());
+  });
+  res.json({ ok: true });
+});
 
 r.post('/polls/:id/vote', (req, res) => {
   const p = loadPoll(req);
@@ -243,6 +284,7 @@ r.post('/polls/:id/vote', (req, res) => {
 r.delete('/polls/:id/vote', (req, res) => {
   const p = loadPoll(req);
   if (!pollOpen(p)) fail(400, 'Опрос уже закрыт');
+  if (p.open_text) fail(400, 'В этом опросе нет вариантов');
   run('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?', p.id, req.user.id);
   removePoints(req.group.id, req.user.id, 'poll_vote', p.id);
   updatePollMessage(p.id).catch(() => {});
@@ -251,6 +293,7 @@ r.delete('/polls/:id/vote', (req, res) => {
 
 export function closePoll(p) {
   run('UPDATE polls SET closed = 1 WHERE id = ?', p.id);
+  if (p.open_text) return;
   const j = pollJson(p, null);
   const max = Math.max(...j.counts);
   const winners = j.options.filter((_, i) => j.counts[i] === max && max > 0);

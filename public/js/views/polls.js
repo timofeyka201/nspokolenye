@@ -1,6 +1,6 @@
 // Опросы и голосования: выбрать время или тему встречи
 import { html, useState, useEffect, useG, gapi, currentGroup, wdDayMonth, relative, pl, toLocalInput, fromLocalInput } from '../lib.js';
-import { Page, Icon, List, Row, Segmented, Toggle, Field, Empty, Async, AvatarStack, NavButton, openSheet, SheetLayout, actionSheet, confirm, attempt } from '../ui.js';
+import { Page, Button, AutoTextarea, Icon, List, Row, Segmented, Toggle, Field, Empty, Async, AvatarStack, NavButton, openSheet, SheetLayout, actionSheet, confirm, attempt } from '../ui.js';
 import { navigate, back, query } from '../router.js';
 import { haptic } from '../tg.js';
 import { openEventForm } from './calendar.js';
@@ -13,6 +13,9 @@ const TEMPLATES = {
 
 function PollForm({ close, onSaved }) {
   const g = currentGroup();
+  const [format, setFormat] = useState('choice');
+  const openText = format === 'text';
+  const [prompt, setPrompt] = useState('Что бы вы хотели обсудить на следующей встрече?');
   const [tpl, setTpl] = useState('time');
   const [question, setQuestion] = useState(TEMPLATES.time.question);
   const [options, setOptions] = useState(TEMPLATES.time.options);
@@ -22,12 +25,16 @@ function PollForm({ close, onSaved }) {
   const [toChat, setToChat] = useState(g.chat_linked);
   const pick = (t) => { setTpl(t); setQuestion(TEMPLATES[t].question); setOptions(TEMPLATES[t].options); setMulti(t === 'time'); };
   const save = async () => {
-    const r = await attempt(() => gapi('/polls', { method: 'POST', body: { question, options: options.filter((o) => o.trim()), multi, anonymous, closes_at: fromLocalInput(closes), toChat } }), 'Опрос создан');
+    const r = await attempt(() => gapi('/polls', { method: 'POST', body: openText ? { open_text: true, question: prompt, closes_at: fromLocalInput(closes) } : { question, options: options.filter((o) => o.trim()), multi, anonymous, closes_at: fromLocalInput(closes), toChat } }), 'Опрос создан');
     if (r) { onSaved?.(r); close(r); }
   };
   const filled = options.filter((o) => o.trim()).length;
-  return html`<${SheetLayout} title="Новый опрос" close=${close} done=${save} doneLabel="Создать" doneDisabled=${!question.trim() || filled < 2}>
+  return html`<${SheetLayout} title="Новый опрос" close=${close} done=${save} doneLabel="Создать" doneDisabled=${openText ? !prompt.trim() : !question.trim() || filled < 2}>
     <div class="form">
+      <${Segmented} value=${format} onChange=${setFormat} options=${[{ value: 'choice', label: 'Варианты' }, { value: 'text', label: 'Открытый ответ' }]} />
+      ${openText ? html`<${Field} label="Вопрос" hint="Ответы анонимны. Тексты увидят только наставник и куратор группы.">
+        <${AutoTextarea} rows=${2} value=${prompt} onInput=${setPrompt} maxLength=${300} />
+      </${Field}>` : html`
       <${Segmented} value=${tpl} onChange=${pick} options=${[{ value: 'time', label: 'Время' }, { value: 'topic', label: 'Тема' }, { value: 'free', label: 'Свой' }]} />
       <${Field} label="Вопрос"><input class="input" value=${question} onInput=${(e) => setQuestion(e.target.value)} placeholder="Вопрос" maxLength="300" /></${Field}>
       <${Field} label="Варианты" hint=${tpl === 'time' ? 'Например: «Суббота, 12:00» или «Вс 2 ноября, 15:00»' : null}>
@@ -38,14 +45,46 @@ function PollForm({ close, onSaved }) {
         <${Row} title="Несколько вариантов" right=${html`<${Toggle} checked=${multi} onChange=${setMulti} />`} chevron=${false} />
         <${Row} title="Анонимное голосование" sub="Не показывать, кто за что голосовал" right=${html`<${Toggle} checked=${anonymous} onChange=${setAnonymous} />`} chevron=${false} />
         ${g.chat_linked && html`<${Row} title="Опубликовать в чате" sub="Голосовать можно прямо кнопками в чате" right=${html`<${Toggle} checked=${toChat} onChange=${setToChat} />`} chevron=${false} />`}
-      </${List}>
+      </${List}>`}
       <${Field} label="Завершить автоматически" hint="Необязательно"><input class="input" type="datetime-local" value=${closes} min=${toLocalInput(new Date().toISOString())} onInput=${(e) => setCloses(e.target.value)} /></${Field}>
     </div>
   </${SheetLayout}>`;
 }
 export const openPollForm = (props) => openSheet(PollForm, props);
 
+function TextPoll({ p, compact, reload }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const answered = sent || p.answered;
+  const submit = async () => {
+    if (busy || !text.trim()) return;
+    setBusy(true);
+    const result = await attempt(() => gapi(`/polls/${p.id}/answer`, { method: 'POST', body: { text } }), 'Ответ отправлен');
+    setBusy(false);
+    if (result) {
+      setText('');
+      setSent(true);
+      reload();
+    }
+  };
+  return html`<div class="stack-sm">
+    <div class="small muted">Анонимно · Открытый ответ${p.closed ? ' · Завершён' : p.closes_at ? ' · до ' + wdDayMonth(p.closes_at) : ''}</div>
+    ${answered && html`<div class="small bold">Вы ответили анонимно</div>`}
+    ${compact ? html`<${Button} kind="tinted" onClick=${() => navigate('/poll/' + p.id)}>${answered || p.closed ? 'Открыть опрос' : 'Ответить анонимно'}</${Button}>` : html`
+      <p class="small">Тексты ответов видят только наставник и куратор группы.</p>
+      ${!answered && !p.closed && html`<${Field} label="Ваш ответ" hint="Отправить можно один раз. До 2 000 символов.">
+        <${AutoTextarea} value=${text} onInput=${setText} maxLength=${2000} placeholder="Напишите пожелание…" />
+      </${Field}>
+      <${Button} loading=${busy} disabled=${busy || !text.trim()} onClick=${submit}>Отправить анонимно</${Button}>`}
+      ${p.answers && html`<h2>Ответы · ${p.answers.length}</h2>
+        ${p.answers.length ? p.answers.map(answer => html`<div class="card pre" style="overflow-wrap:anywhere">${answer}</div>`) : html`<p class="muted">Пока нет ответов</p>`}`}
+    `}
+  </div>`;
+}
+
 export function PollView({ p, onChange, compact }) {
+  if (p.open_text) return html`<${TextPoll} key=${p.id} p=${p} compact=${compact} reload=${onChange} />`;
   // при выборе нескольких вариантов процент считается от числа проголосовавших
   const total = p.multi ? p.voters : p.counts.reduce((a, b) => a + b, 0);
   const voted = p.my.length > 0;
@@ -103,7 +142,7 @@ export function PollPage({ id, dir }) {
   const st = useG(`/polls/${id}`);
   const p = st.data;
   const menu = () => actionSheet([
-    !p.closed && { label: 'Завершить опрос', onClick: async () => { const r = await attempt(() => gapi(`/polls/${id}/close`, { method: 'POST' }), 'Опрос завершён'); if (r) st.setData(r); } },
+    !p.closed && { label: 'Завершить опрос', onClick: async () => { const r = await attempt(() => gapi(`/polls/${id}/close`, { method: 'POST' }), 'Опрос завершён'); if (r) st.reload(); } },
     g.is_staff && { label: 'Создать встречу по итогам', onClick: () => openEventForm({ event: null }) },
     { label: 'Удалить', danger: true, onClick: async () => { if (await confirm('Удалить опрос?', { ok: 'Удалить', danger: true }) && await attempt(() => gapi(`/polls/${id}`, { method: 'DELETE' }), 'Удалено')) back('/polls'); } },
   ]);
@@ -114,8 +153,8 @@ export function PollPage({ id, dir }) {
         <h1 style="font-size:26px;font-weight:750;letter-spacing:-.025em;line-height:1.2">${p.question}</h1>
         <div class="small muted">${p.author ? `${p.author.name} · ` : ''}${relative(p.created_at)}${p.in_chat ? ' · опубликован в чате' : ''}</div>
       </div>
-      <${PollView} p=${p} onChange=${st.setData} />
-      ${!p.my.length && !p.closed && html`<div class="hint center">Нажмите на вариант, чтобы проголосовать. Голос можно изменить.</div>`}
+      <${PollView} p=${p} onChange=${p.open_text ? st.reload : st.setData} />
+      ${!p.open_text && !p.my.length && !p.closed && html`<div class="hint center">Нажмите на вариант, чтобы проголосовать. Голос можно изменить.</div>`}
     `}</${Async}>
   </${Page}>`;
 }

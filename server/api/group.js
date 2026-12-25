@@ -3,7 +3,7 @@ import { get, all, run, randomCode, parseJson, nowIso } from '../db.js';
 import { requireStaff, requireCurator, ROLE_TITLES, STAFF_ROLES } from '../auth.js';
 import { ratings, userActivity, userBadges } from '../points.js';
 import { notifyUser } from '../notify.js';
-import { feedbackAuthorHash, questionAuthorHash } from '../anon.js';
+import { pollFingerprint, feedbackAuthorHash, questionAuthorHash } from '../anon.js';
 import { startLink, appLink, botInfo } from '../bot.js';
 import { localParts } from '../time.js';
 import { checkinWindow } from './events.js';
@@ -62,11 +62,14 @@ r.get('/home', (req, res) => {
       ics_url: eventIcsUrl(e.id), google_url: googleCalendarUrl(e),
     }));
 
-  const polls = all(`SELECT p.id, p.question, p.closes_at,
+  const polls = all(`SELECT p.id, p.question, p.closes_at, p.open_text,
       (SELECT COUNT(DISTINCT user_id) FROM poll_votes v WHERE v.poll_id = p.id) AS voters
     FROM polls p WHERE p.group_id = ? AND p.closed = 0
       AND NOT EXISTS (SELECT 1 FROM poll_votes v WHERE v.poll_id = p.id AND v.user_id = ?)
-    ORDER BY p.created_at DESC LIMIT 3`, gid, me);
+    AND (p.closes_at IS NULL OR p.closes_at > ?)
+    ORDER BY p.created_at DESC`, gid, me, now)
+    .filter(p => !p.open_text || !get('SELECT 1 FROM poll_respondents WHERE poll_id = ? AND fingerprint = ?', p.id, pollFingerprint(p.id, me)))
+    .slice(0, 3);
 
   const tasks = all(`SELECT t.id, t.title, t.due_at FROM tasks t WHERE t.group_id = ?
       AND NOT EXISTS (SELECT 1 FROM task_done d WHERE d.task_id = t.id AND d.user_id = ?)
